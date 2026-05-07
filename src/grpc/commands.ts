@@ -78,6 +78,12 @@ export enum CommandId {
   GetClipList = 125,
   GetTrackPlaylists = 154,
   GetPlaylistElements = 158,
+  ImportAudioToClipList = 123,   // PT 2025.06+ - import WAV/AIFF into Clip List
+  SpotClipsByID = 124,            // PT 2025.06+ - place clips on a track at given timecode
+  CreateAudioClips = 127,         // PT 2025.06+ - create audio clips from audio files (no import dialog friction)
+
+  // Bounce / Render
+  BounceTrack = 134,              // PT 2025.06+ - render single track to file (stem export)
 
   // Export
   ExportClipsAsFiles = 10,
@@ -122,6 +128,9 @@ export const COMMAND_PERMISSION_GROUPS = new Map<number, PermissionGroup>([
 
   // Track structure
   [CommandId.CreateNewTracks, PermissionGroup.TRACK_STRUCTURE],
+  [CommandId.ImportAudioToClipList, PermissionGroup.TRACK_STRUCTURE],
+  [CommandId.SpotClipsByID, PermissionGroup.TRACK_STRUCTURE],
+  [CommandId.CreateAudioClips, PermissionGroup.TRACK_STRUCTURE],
 
   // Session operations
   [CommandId.CreateSession, PermissionGroup.SESSION],
@@ -134,6 +143,7 @@ export const COMMAND_PERMISSION_GROUPS = new Map<number, PermissionGroup>([
   [CommandId.ExportClipsAsFiles, PermissionGroup.EXPORT],
   [CommandId.ExportMix, PermissionGroup.EXPORT],
   [CommandId.ExportSessionInfoAsText, PermissionGroup.EXPORT],
+  [CommandId.BounceTrack, PermissionGroup.EXPORT],
 
   // Recording
   [CommandId.SetRecordMode, PermissionGroup.RECORDING],
