@@ -22,6 +22,7 @@ The server provides AI assistants with the following capabilities:
 ### Known Limitations
 
 - **MIDI Clips**: The timeline indexing only captures audio clips. MIDI clip positions cannot be queried due to PTSL API limitations. MIDI clips can be seen in the clip list but their timeline positions are not available.
+- **Event subscription on Pro Tools Intro**: `subscribe_track_events` returns a successful response on Pro Tools Intro, but the server never emits any events to `poll_events` (the streaming RPC opens but stays empty until the window expires). This appears to be a tier-gated feature; expected to work on Studio / Ultimate but currently unverified there. If you have access to Studio or Ultimate and try this, feedback in an issue would be appreciated.
 
 ## Safety Features
 

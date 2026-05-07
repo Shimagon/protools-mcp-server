@@ -79,6 +79,11 @@ export enum CommandId {
   GetTrackPlaylists = 154,
   GetPlaylistElements = 158,
 
+  // Event Subscription (PT 2025.06+ - server-streaming RPC for real-time notifications)
+  SubscribeToEvents = 132,        // register interest in PTSL events
+  PollEvents = 135,                // streaming RPC, drains event queue
+  UnsubscribeFromEvents = 136,    // cancel previously-registered interest
+
   // Export
   ExportClipsAsFiles = 10,
   ExportMix = 28,
@@ -181,6 +186,10 @@ export const READ_ONLY_COMMANDS = new Set<number>([
   CommandId.SetTimelineSelection,
   CommandId.SetEditTool,
   CommandId.SetPlaybackMode,
+  // Event subscription (server-side filter state, no .ptx mutation)
+  CommandId.SubscribeToEvents,
+  CommandId.PollEvents,
+  CommandId.UnsubscribeFromEvents,
 ]);
 
 /**

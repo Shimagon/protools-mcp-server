@@ -9,6 +9,7 @@ import { timelineTools, handleTimelineTool } from './timeline.js';
 import { analyzeTools, handleAnalyzeTool } from './analyze.js';
 import { rawTools, handleRawTool } from './raw.js';
 import { diagnosticTools, handleDiagnosticTool } from './diagnostic.js';
+import { eventsTools, handleEventsTool } from './events.js';
 
 /**
  * All available MCP tools
@@ -24,6 +25,7 @@ export const allTools = [
   ...analyzeTools,
   ...rawTools,
   ...diagnosticTools,
+  ...eventsTools,
 ];
 
 /**
@@ -82,6 +84,11 @@ export async function handleToolCall(
   // Check diagnostic tools
   if (diagnosticTools.find((t) => t.name === toolName)) {
     return await handleDiagnosticTool(toolName, args, client);
+  }
+
+  // Check events tools (PT 2025.06+ event subscription)
+  if (eventsTools.find((t) => t.name === toolName)) {
+    return await handleEventsTool(toolName, args, client);
   }
 
   throw new Error(`Unknown tool: ${toolName}`);

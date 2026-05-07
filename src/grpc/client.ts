@@ -170,10 +170,17 @@ export class PTSLClient {
 
         // Check for command errors
         if (response.command_error_type && response.command_error_type !== 'CmdErr_NoError') {
-          const errorMessage = response.response_error_json
-            ? JSON.parse(response.response_error_json)
-            : { error_type: response.command_error_type };
-          reject(new Error(`Command error: ${JSON.stringify(errorMessage, null, 2)}`));
+          let errorMessage: any;
+          try {
+            errorMessage = response.response_error_json
+              ? JSON.parse(response.response_error_json)
+              : { error_type: response.command_error_type };
+          } catch (_) {
+            errorMessage = { error_type: response.command_error_type };
+          }
+          // Sanitize: drop session_id / file paths to avoid leaking NDA-sensitive identifiers
+          const safe = this.sanitizeErrorPayload(errorMessage);
+          reject(new Error(`Command error: ${JSON.stringify(safe, null, 2)}`));
           return;
         }
 
@@ -193,7 +200,12 @@ export class PTSLClient {
   }
 
   /**
-   * Send a streaming request to Pro Tools
+   * Send a streaming request to Pro Tools (server-streaming RPC).
+   *
+   * NOTE: header field name was previously `command_id` which does not match the unary
+   * `sendRequest()` path (which uses `command`). PTSL would reject the streaming request
+   * with an unknown-command error. Fixed to use `command` + `version*` triplet to match
+   * the unary header schema.
    */
   async *sendStreamingRequest(commandId: number, requestBody: any = {}): AsyncIterableIterator<any> {
     if (!this.connected) {
@@ -203,11 +215,18 @@ export class PTSLClient {
     // Check permissions for this command
     this.checkCommandPermission(commandId, requestBody);
 
+    const header: any = {
+      command: commandId,
+      version: 2025,
+      version_minor: 10,
+      version_revision: 0,
+    };
+    if (this.sessionId) {
+      header.session_id = this.sessionId;
+    }
+
     const request = {
-      header: {
-        session_id: this.sessionId,
-        command_id: commandId,
-      },
+      header,
       request_body_json: JSON.stringify(requestBody),
     };
 
@@ -225,6 +244,161 @@ export class PTSLClient {
 
       yield response;
     }
+  }
+
+  /**
+   * Tracking flag: only ONE PollEvents stream may be active per PTSL connection.
+   * The PTSL server silently kills the previous stream when a second is opened, which
+   * looks like silent event loss to the caller. We reject the second concurrent call
+   * up-front with `closedReason: 'busy'` so the caller knows what happened.
+   */
+  private pollInFlight: boolean = false;
+
+  /**
+   * Tracking set of active subscriptions in `<event_id>::<event_data_json>` form.
+   * Used by `unsubscribe_events` (no-args path = unsubscribe everything we ever subscribed).
+   * Lives only for the lifetime of this MCP-server process; if the server restarts, the
+   * caller must re-subscribe (PT-side state is keyed by session_id which changes on reconnect).
+   */
+  private activeSubscriptions: Set<string> = new Set();
+
+  /** Public helpers for the events tool to keep client-side bookkeeping in sync. */
+  recordSubscriptions(entries: Array<{ event_id: string; event_data_json: string }>): void {
+    for (const e of entries) this.activeSubscriptions.add(`${e.event_id}::${e.event_data_json}`);
+  }
+  getActiveSubscriptionsAsEntries(): Array<{ event_id: string; event_data_json: string }> {
+    return Array.from(this.activeSubscriptions).map((s) => {
+      const idx = s.indexOf('::');
+      return { event_id: s.slice(0, idx), event_data_json: s.slice(idx + 2) };
+    });
+  }
+  clearSubscriptions(entries?: Array<{ event_id: string; event_data_json: string }>): void {
+    if (!entries) {
+      this.activeSubscriptions.clear();
+      return;
+    }
+    for (const e of entries) this.activeSubscriptions.delete(`${e.event_id}::${e.event_data_json}`);
+  }
+
+  /**
+   * Sanitize PTSL error JSON: drop session_id and absolute path-like fields before surfacing
+   * the error to the caller. Useful when the server is deployed in NDA-sensitive environments
+   * where a stray error payload should not leak the underlying file path or session UUID.
+   */
+  private sanitizeErrorPayload(payload: any): any {
+    if (!payload || typeof payload !== 'object') return payload;
+    const SENSITIVE = new Set(['session_id', 'session_path', 'file_path', 'path']);
+    const out: any = Array.isArray(payload) ? [] : {};
+    for (const k of Object.keys(payload)) {
+      if (SENSITIVE.has(k)) continue;
+      const v = payload[k];
+      out[k] = (v && typeof v === 'object') ? this.sanitizeErrorPayload(v) : v;
+    }
+    return out;
+  }
+
+  /**
+   * Drain a server-streaming RPC for `windowMs` milliseconds OR until `maxEvents` collected,
+   * then cancel the stream and return what was collected. Designed for `PollEvents` (CId 135).
+   *
+   * Returns: { events, elapsedMs, closedReason: 'timeout' | 'max_events' | 'stream_end' | 'error' | 'busy', error? }
+   *
+   * Never throws — failures surface in `closedReason: 'error' | 'busy'` plus an `error` field.
+   *
+   * Concurrency: for PollEvents specifically, rejects a 2nd concurrent call with `closedReason='busy'`
+   * instead of letting PTSL silently kill the first stream (which was found to drop events).
+   */
+  async collectStreamingEvents(
+    commandId: number,
+    requestBody: any = {},
+    windowMs: number = 3000,
+    maxEvents: number = 200
+  ): Promise<{ events: any[]; elapsedMs: number; closedReason: string; error?: string }> {
+    if (!this.connected) {
+      throw new Error('Not connected to PTSL server. Call connect() first.');
+    }
+    this.checkCommandPermission(commandId, requestBody);
+
+    // Concurrency guard for PollEvents (CId 135). PTSL spec: one PollEvents per session.
+    const isPollEvents = commandId === CommandId.PollEvents;
+    if (isPollEvents) {
+      if (this.pollInFlight) {
+        return {
+          events: [],
+          elapsedMs: 0,
+          closedReason: 'busy',
+          error: 'Another poll_events call is already in flight. PTSL allows only one Poll per session; concurrent calls would silently drop events.',
+        };
+      }
+      this.pollInFlight = true;
+    }
+
+    const header: any = {
+      command: commandId,
+      version: 2025,
+      version_minor: 10,
+      version_revision: 0,
+    };
+    if (this.sessionId) header.session_id = this.sessionId;
+
+    const request = {
+      header,
+      request_body_json: JSON.stringify(requestBody),
+    };
+
+    const startedAt = Date.now();
+    const events: any[] = [];
+
+    return new Promise((resolve) => {
+      const stream = this.client.SendGrpcStreamingRequest(request);
+      let settled = false;
+      let timer: NodeJS.Timeout | null = null;
+
+      const finish = (closedReason: string, errorMsg?: string) => {
+        if (settled) return;
+        settled = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        try { stream.cancel(); } catch (_) { /* grpc-node #2377: cancel-during-error race */ }
+        if (isPollEvents) this.pollInFlight = false;
+        resolve({
+          events,
+          elapsedMs: Date.now() - startedAt,
+          closedReason,
+          ...(errorMsg ? { error: errorMsg } : {}),
+        });
+      };
+
+      timer = setTimeout(() => finish('timeout'), windowMs);
+
+      stream.on('data', (response: any) => {
+        if (settled) return;
+        // Single-pass parse: parse outer body once; also unwrap nested event_data_json.
+        let body: any = response;
+        if (response.response_body_json) {
+          try {
+            body = JSON.parse(response.response_body_json);
+            if (body?.event?.event_data_json && typeof body.event.event_data_json === 'string') {
+              try { body.event.event_data_parsed = JSON.parse(body.event.event_data_json); } catch (_) { /* keep raw */ }
+            }
+          } catch (e) {
+            body = response.response_body_json;
+          }
+        }
+        // Project to compact form — drop the gRPC envelope, keep just the event payload.
+        events.push(body?.event ?? body);
+        if (events.length >= maxEvents) finish('max_events');
+      });
+      stream.on('error', (err: any) => {
+        if (settled) return;
+        // grpc-js code 1 = CANCELLED — our own cancel race, not a real error.
+        if (err && (err.code === 1 || err.code === 'CANCELLED')) {
+          finish('stream_end');
+          return;
+        }
+        finish('error', err?.message || String(err));
+      });
+      stream.on('end', () => finish('stream_end'));
+    });
   }
 
   /**
