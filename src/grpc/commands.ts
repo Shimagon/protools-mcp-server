@@ -93,12 +93,13 @@ export enum CommandId {
  */
 export enum PermissionGroup {
   CLIPBOARD = 'clipboard',          // Cut, Copy, Paste, Clear
-  MEMORY = 'memory',                // Markers/memory locations
-  TRACK_STATE = 'track_state',      // Mute, Solo, Record Enable
+  MEMORY = 'memory',                // Markers/memory locations (incl. SelectMemoryLocation = playhead jump)
+  TRACK_STATE = 'track_state',      // Mute, Solo, Record Enable (persisted in .ptx)
   TRACK_STRUCTURE = 'track_structure', // Create/Delete tracks
-  SESSION = 'session',              // Save, Open, Close, Create
+  SESSION = 'session',              // Save, Open, Close, Create, SetPlaybackMode
   EXPORT = 'export',                // Export operations
   RECORDING = 'recording',          // Record mode/enable
+  UNDO = 'undo',                    // Undo/Redo (mutates session, but lighter than SESSION; allow without unlocking Save)
 }
 
 /**
@@ -107,6 +108,7 @@ export enum PermissionGroup {
 export const COMMAND_PERMISSION_GROUPS = new Map<number, PermissionGroup>([
   // Clipboard operations
   [CommandId.Cut, PermissionGroup.CLIPBOARD],
+  [CommandId.Copy, PermissionGroup.CLIPBOARD],   // mutates PT clipboard, observable side effect
   [CommandId.Paste, PermissionGroup.CLIPBOARD],
   [CommandId.Clear, PermissionGroup.CLIPBOARD],
 
@@ -114,10 +116,12 @@ export const COMMAND_PERMISSION_GROUPS = new Map<number, PermissionGroup>([
   [CommandId.ClearMemoryLocation, PermissionGroup.MEMORY],
   [CommandId.EditMemoryLocation, PermissionGroup.MEMORY],
   [CommandId.CreateMemoryLocation, PermissionGroup.MEMORY],
-  [CommandId.SelectMemoryLocation, PermissionGroup.MEMORY],
+  [CommandId.SelectMemoryLocation, PermissionGroup.MEMORY],   // moves playhead — UI side effect
   [CommandId.ClearAllMemoryLocations, PermissionGroup.MEMORY],
 
-  // Track state
+  // Track state (audit: SetTrackMute/SetTrackSolo state IS persisted in .ptx)
+  [CommandId.SetTrackMuteState, PermissionGroup.TRACK_STATE],
+  [CommandId.SetTrackSoloState, PermissionGroup.TRACK_STATE],
   [CommandId.SetTrackRecordEnableState, PermissionGroup.TRACK_STATE],
 
   // Track structure
@@ -129,6 +133,7 @@ export const COMMAND_PERMISSION_GROUPS = new Map<number, PermissionGroup>([
   [CommandId.CloseSession, PermissionGroup.SESSION],
   [CommandId.SaveSession, PermissionGroup.SESSION],
   [CommandId.SaveSessionAs, PermissionGroup.SESSION],
+  [CommandId.SetPlaybackMode, PermissionGroup.SESSION],   // Loop/Dynamic Transport persists in session prefs
 
   // Export operations
   [CommandId.ExportClipsAsFiles, PermissionGroup.EXPORT],
@@ -139,15 +144,36 @@ export const COMMAND_PERMISSION_GROUPS = new Map<number, PermissionGroup>([
   [CommandId.SetRecordMode, PermissionGroup.RECORDING],
   [CommandId.ToggleRecordEnable, PermissionGroup.RECORDING],
   [CommandId.RecordHalfSpeed, PermissionGroup.RECORDING],
+
+  // Undo / Redo (mutate session by definition; lighter group so undo can be allowed
+  // without unlocking SaveSession etc.)
+  [CommandId.Undo, PermissionGroup.UNDO],
+  [CommandId.Redo, PermissionGroup.UNDO],
 ]);
 
 /**
- * Commands that are always read-only (queries, playback control)
- * These are always allowed and don't require any permissions
+ * Commands that are always read-only (queries, playback control, ephemeral UI state).
+ * These are always allowed and don't require any permissions.
+ *
+ * Removed from this set (now mapped to a PermissionGroup so ALLOW_WRITES gates them):
+ *   - SetTrackMuteState/SetTrackSoloState  → TRACK_STATE  (persisted in .ptx)
+ *   - SetPlaybackMode                      → SESSION      (persisted in session prefs)
+ *   - Copy                                 → CLIPBOARD    (mutates PT clipboard)
+ *   - SelectMemoryLocation                 → MEMORY       (already mapped to MEMORY group;
+ *                                                          previously also listed here, which
+ *                                                          short-circuited the gate)
+ *   - Undo / Redo                          → UNDO         (session-mutating by definition)
+ *   - GetMemoryLocations duplicate entry removed (was listed twice)
+ *
+ * Kept here intentionally (UI-only / ephemeral state, no .ptx delta):
+ *   - SelectTracksByName, SetEditTool, SetTimelineSelection
+ *   - TogglePlayState, PlayHalfSpeed (transport, no .ptx mutation)
  */
 export const READ_ONLY_COMMANDS = new Set<number>([
+  // Connection / version
   CommandId.RegisterConnection,
   CommandId.GetPTSLVersion,
+  // Session info (read)
   CommandId.GetSessionName,
   CommandId.GetSessionPath,
   CommandId.GetSessionSampleRate,
@@ -156,31 +182,27 @@ export const READ_ONLY_COMMANDS = new Set<number>([
   CommandId.GetSessionStartTime,
   CommandId.GetSessionLength,
   CommandId.GetMainCounterFormat,
+  CommandId.GetFileLocation,
+  // Track / clip / marker / playlist read
   CommandId.GetTrackList,
-  CommandId.SelectTracksByName,
+  CommandId.GetMemoryLocations,
+  CommandId.GetClipList,
+  CommandId.GetTrackPlaylists,
+  CommandId.GetPlaylistElements,
+  // Transport read & ephemeral playback control (no .ptx mutation)
   CommandId.GetPlaybackMode,
   CommandId.GetRecordMode,
   CommandId.GetTransportState,
   CommandId.TogglePlayState,
   CommandId.PlayHalfSpeed,
+  // Edit mode / tool read & UI-only set
   CommandId.GetEditMode,
   CommandId.GetEditTool,
+  CommandId.SetEditTool,            // UI tool change, ephemeral
   CommandId.GetTimelineSelection,
-  CommandId.GetMemoryLocations,
-  CommandId.SelectMemoryLocation,
-  CommandId.Undo,
-  CommandId.Redo,
-  CommandId.GetClipList,
-  CommandId.GetTrackPlaylists,
-  CommandId.GetPlaylistElements,
-  CommandId.GetFileLocation,
-  CommandId.Copy,
-  CommandId.GetMemoryLocations,
-  CommandId.SetTrackMuteState,
-  CommandId.SetTrackSoloState,
-  CommandId.SetTimelineSelection,
-  CommandId.SetEditTool,
-  CommandId.SetPlaybackMode,
+  CommandId.SetTimelineSelection,   // UI selection, not persisted
+  // Track selection (UI focus only)
+  CommandId.SelectTracksByName,
 ]);
 
 /**
